@@ -6,7 +6,13 @@ from rich.prompt import Prompt
 from rich.markdown import Markdown
 from rich.panel import Panel
 from config import load_config, get_agent_config, get_base_dir
-from orchestrator import Orchestrator, make_tool_logger, print_token_table
+from orchestrator import (
+    Orchestrator,
+    make_safe_confirmer,
+    make_tool_logger,
+    print_token_table,
+    render_reasoning,
+)
 from director import SwarmDirector
 from skills_parser import get_all_skills, get_skill_info
 from agent import Agent
@@ -70,13 +76,21 @@ def run(
     workflow: str = typer.Option(
         "research_and_write", "--workflow", "-w", help="Name of the workflow to run"
     ),
+    safe: bool = typer.Option(
+        False, "--safe", "-s", help="Prompt before executing file-writing or shell tools"
+    ),
+    show_reasoning: bool = typer.Option(
+        False, "--show-reasoning", help="Display model reasoning traces when available"
+    ),
 ):
     """Runs a specific workflow with the given task."""
     _ensure_env()
     try:
         config = load_config()
         orch = Orchestrator(config)
-        orch.run_workflow(workflow, task)
+        orch.run_workflow(
+            workflow, task, safe_mode=safe, show_reasoning=show_reasoning
+        )
     except Exception as e:
         console.print(f"[bold red]Error:[/bold red] {str(e)}")
 
@@ -273,7 +287,13 @@ def doctor():
 def chat(
     agent_name: str = typer.Argument(
         ..., help="The name of the agent to chat with (defined in agents.yaml)"
-    )
+    ),
+    safe: bool = typer.Option(
+        False, "--safe", "-s", help="Prompt before executing file-writing or shell tools"
+    ),
+    show_reasoning: bool = typer.Option(
+        False, "--show-reasoning", help="Display model reasoning traces when available"
+    ),
 ):
     """Start an interactive chat session with a specific agent."""
     _ensure_env()
@@ -282,7 +302,12 @@ def chat(
 
         config = load_config()
         agent_cfg = get_agent_config(agent_name, config)
-        agent = Agent(agent_cfg, on_tool_call=make_tool_logger(console))
+        confirmer = make_safe_confirmer(console) if safe else None
+        agent = Agent(
+            agent_cfg,
+            on_tool_call=make_tool_logger(console),
+            confirm_tool_call=confirmer,
+        )
 
         logger = ConversationLogger("chat", agent_name)
 
@@ -327,12 +352,18 @@ def chat(
 
             logger.log_user(user_input)
 
-            with console.status(
-                f"[bold yellow]{agent_name} is typing...[/bold yellow]", spinner="dots"
-            ):
+            if safe:
                 reply = agent.chat(user_input)
+            else:
+                with console.status(
+                    f"[bold yellow]{agent_name} is typing...[/bold yellow]", spinner="dots"
+                ):
+                    reply = agent.chat(user_input)
 
             logger.log_agent(agent_name, reply)
+
+            if show_reasoning:
+                render_reasoning(console, agent_name, agent.last_reasoning)
 
             console.print(Panel(Markdown(reply), title=agent_name, border_style="green"))
             console.print()
@@ -348,13 +379,29 @@ def swarm(
     approve: bool = typer.Option(
         False, "--approve", "-a", help="Require human approval after each step"
     ),
+    safe: bool = typer.Option(
+        False, "--safe", "-s", help="Prompt before executing file-writing or shell tools"
+    ),
+    show_reasoning: bool = typer.Option(
+        False, "--show-reasoning", help="Display model reasoning traces when available"
+    ),
+    parallel: bool = typer.Option(
+        False, "--parallel", "-p", help="Execute planned swarm steps concurrently"
+    ),
 ):
     """Launch the Autonomous Swarm Director to dynamically orchestrate agents and tools."""
     _ensure_env()
     try:
         config = load_config()
         director = SwarmDirector(config)
-        director.run_swarm(task, max_steps=max_steps, require_approval=approve)
+        director.run_swarm(
+            task,
+            max_steps=max_steps,
+            require_approval=approve,
+            safe_mode=safe,
+            show_reasoning=show_reasoning,
+            parallel=parallel,
+        )
     except Exception as e:
         console.print(f"[bold red]Error:[/bold red] {str(e)}")
 

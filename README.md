@@ -127,7 +127,9 @@ macli doctor
 ### 5. Autonomous Swarm Director (Advanced)
 Turn the CLI into a dynamic Swarm (like OpenDevin or Hermes). The Swarm Director will dynamically parse your prompt, delegate to agents, and the agents can execute real Python code, run shell commands, search the web, and read/write/edit files!
 ```bash
-macli swarm "Search the web for the latest Python version, write a simple script to print it, and execute it to verify." --max-steps 8 --approve
+macli swarm "Search the web for the latest Python version, write a simple script to print it, and execute it to verify." --max-steps 8 --approve --safe --show-reasoning
+# Or run independent steps concurrently:
+macli swarm "Research Python 3.14 and Rust 2024 features" --parallel
 ```
 
 ### 6. Run a static Workflow

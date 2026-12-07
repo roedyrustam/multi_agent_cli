@@ -4,7 +4,7 @@ from typing import Callable, Optional
 import litellm
 from litellm import completion_cost
 from skills_parser import load_skill
-from tools.core_tools import AVAILABLE_TOOLS_MAP, get_tools_schema
+from tools.core_tools import AVAILABLE_TOOLS_MAP, MUTATING_TOOLS, get_tools_schema
 
 # Prevent provider errors when frontier models receive optional params they ignore
 litellm.drop_params = True
@@ -18,6 +18,7 @@ class Agent:
         enable_tools: bool = True,
         max_loops: Optional[int] = None,
         on_tool_call: Optional[Callable[[str, dict], None]] = None,
+        confirm_tool_call: Optional[Callable[[str, dict], bool]] = None,
         max_tool_output_chars: int = 16000,
     ):
         self.name = config.get("name", "Unnamed Agent")
@@ -38,6 +39,7 @@ class Agent:
         )
         self.max_loops = max_loops or config.get("max_loops", 10)
         self.on_tool_call = on_tool_call
+        self.confirm_tool_call = confirm_tool_call
         self.max_tool_output_chars = max_tool_output_chars
 
         # Load skills and build system prompt
@@ -138,10 +140,17 @@ class Agent:
                         if self.allowed_tools is not None and func_name not in self.allowed_tools:
                             result = f"Error: Tool '{func_name}' is not permitted for agent '{self.name}'."
                         elif func_name in AVAILABLE_TOOLS_MAP:
-                            if self.on_tool_call:
-                                self.on_tool_call(func_name, args)
-                            func = AVAILABLE_TOOLS_MAP[func_name]
-                            result = str(func(**args))
+                            if (
+                                self.confirm_tool_call
+                                and func_name in MUTATING_TOOLS
+                                and not self.confirm_tool_call(func_name, args)
+                            ):
+                                result = f"Tool '{func_name}' execution denied by user in safe mode."
+                            else:
+                                if self.on_tool_call:
+                                    self.on_tool_call(func_name, args)
+                                func = AVAILABLE_TOOLS_MAP[func_name]
+                                result = str(func(**args))
                         else:
                             result = f"Error: Tool '{func_name}' not found."
                     except Exception as e:

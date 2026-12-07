@@ -35,9 +35,9 @@ Entrypoint registered as both `macli` and `swarmcli` in `pyproject.toml` and `se
 | `macli list-skills` | Lists all skills discovered across local `skills/` and global Antigravity/plugin directories. |
 | `macli inspect-skill <name>` | Renders a skill's source, path, description, and Markdown instructions. |
 | `macli create-skill` | Interactive wizard to generate a new `skills/<name>.md` template. |
-| `macli run "<task>" [-w <workflow>]` | Executes a static workflow defined in `agents.yaml` (default: `research_and_write`). |
-| `macli swarm "<task>" [-m <max_steps>] [-a]` | Launches `SwarmDirector` to dynamically plan and run agents (`--approve` pauses after each step). |
-| `macli chat <agent_name>` | Interactive chat session supporting `/clear`, `/tokens`, `/help`, and `exit`/`quit`. |
+| `macli run "<task>" [-w <workflow>] [--safe] [--show-reasoning]` | Executes a static workflow defined in `agents.yaml` (default: `research_and_write`). |
+| `macli swarm "<task>" [-m <max_steps>] [-a] [-s] [-p] [--show-reasoning]` | Launches `SwarmDirector` (`--approve`, `--safe`, `--parallel`, `--show-reasoning`). |
+| `macli chat <agent_name> [--safe] [--show-reasoning]` | Interactive chat session supporting `/clear`, `/tokens`, `/help`, and `exit`/`quit`. |
 
 ### `agent.py` (`Agent`)
 - Sets `litellm.drop_params = True` for cross-provider compatibility with reasoning/frontier models.

@@ -69,3 +69,24 @@ def test_cli_swarm_mocked(monkeypatch):
         result = runner.invoke(app, ["swarm", "Check something", "--max-steps", "3"])
     assert result.exit_code == 0
     assert "Swarm Execution Complete" in result.stdout
+
+
+def test_cli_swarm_parallel_and_show_reasoning(monkeypatch):
+    monkeypatch.setattr("cli._ensure_env", lambda: None)
+    plan = json.dumps([
+        {"agent": "Researcher", "instructions": "Part 1"},
+        {"agent": "Writer", "instructions": "Part 2"},
+    ])
+    with patch(
+        "agent.litellm.completion",
+        side_effect=[
+            _mock_resp(plan, 10),
+            _mock_resp("Out 1", 15),
+            _mock_resp("Out 2", 20),
+        ],
+    ):
+        result = runner.invoke(
+            app, ["swarm", "Parallel test", "--parallel", "--show-reasoning"]
+        )
+    assert result.exit_code == 0
+    assert "Swarm Execution Complete" in result.stdout

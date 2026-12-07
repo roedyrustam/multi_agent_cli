@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import os
 import re
@@ -7,7 +8,13 @@ from rich.panel import Panel
 from rich.prompt import Prompt
 from agent import Agent
 from config import get_agent_config
-from orchestrator import Orchestrator, make_tool_logger, print_token_table
+from orchestrator import (
+    Orchestrator,
+    make_safe_confirmer,
+    make_tool_logger,
+    print_token_table,
+    render_reasoning,
+)
 
 console = Console()
 
@@ -16,12 +23,10 @@ def extract_json_plan(raw_text: str) -> list:
     """Extract and validate a JSON array plan from an LLM response."""
     text = raw_text.strip()
 
-    # Strip markdown fences if present
     fence_match = re.search(r"```(?:json)?\s*([\s\S]*?)```", text, re.IGNORECASE)
     if fence_match:
         text = fence_match.group(1).strip()
 
-    # Fallback: locate outermost JSON array brackets
     if not text.startswith("["):
         start = text.find("[")
         end = text.rfind("]")
@@ -50,11 +55,10 @@ class SwarmDirector:
             "model": os.getenv("DEFAULT_MODEL", "gemini/gemini-2.5-flash"),
             "description": (
                 "You manage a swarm of specialized AI agents. You analyze complex tasks "
-                "and break them down into sequential steps for your swarm. "
+                "and break them down into steps for your swarm. "
                 "You must return ONLY valid JSON."
             ),
         }
-        # Planner should output pure JSON without invoking tools directly
         self.director_agent = Agent(director_cfg, enable_tools=False)
 
     def _formulate_plan(self, task: str) -> list:
@@ -68,7 +72,7 @@ class SwarmDirector:
 
         agents_list_str = "\n".join(agents_info)
 
-        prompt = f"""You are the Swarm Director. Break down this task into a sequential workflow using ONLY the available agents below.
+        prompt = f"""You are the Swarm Director. Break down this task into a workflow using ONLY the available agents below.
 Task: {task}
 
 Available Agents:
@@ -89,7 +93,6 @@ Do NOT include markdown code blocks or any extra commentary—just raw JSON."""
         try:
             return extract_json_plan(response)
         except Exception as first_err:
-            # One automatic repair attempt
             repair_prompt = (
                 f"Your previous output was not valid JSON ({first_err}). "
                 "Return ONLY a valid JSON array of objects with 'agent' and 'instructions' keys."
@@ -101,11 +104,61 @@ Do NOT include markdown code blocks or any extra commentary—just raw JSON."""
                 repaired = self.director_agent.chat(repair_prompt)
             return extract_json_plan(repaired)
 
+    def _run_parallel_plan(
+        self,
+        plan: list,
+        task: str,
+        logger,
+        show_reasoning: bool = False,
+    ) -> str:
+        """Execute all plan steps concurrently using isolated Agent instances."""
+        console.print("[bold cyan]Running swarm steps in parallel...[/bold cyan]")
+        results = {}
+
+        def _exec_step(idx: int, step: dict):
+            agent_name = step.get("agent")
+            instructions = step.get("instructions")
+            agent_cfg = get_agent_config(agent_name, self.config)
+            ag = Agent(agent_cfg, on_tool_call=make_tool_logger(console))
+            prompt = (
+                f"Your specific task from the Director: {instructions}\n\n"
+                f"Original Task:\n{task}"
+            )
+            reply = ag.chat(prompt)
+            return idx, agent_name, ag, reply
+
+        with ThreadPoolExecutor(max_workers=min(4, len(plan))) as pool:
+            futures = [pool.submit(_exec_step, i, step) for i, step in enumerate(plan)]
+            for future in as_completed(futures):
+                idx, agent_name, ag, reply = future.result()
+                results[idx] = (agent_name, ag, reply)
+
+        combined_outputs = []
+        for idx in sorted(results.keys()):
+            agent_name, ag, reply = results[idx]
+            self.orchestrator.agents[f"{agent_name}#{idx + 1}"] = ag
+            logger.log_agent(agent_name, reply)
+            if show_reasoning:
+                render_reasoning(console, agent_name, ag.last_reasoning)
+            console.print(
+                Panel(
+                    Markdown(reply),
+                    title=f"{agent_name} (Parallel #{idx + 1})",
+                    border_style="cyan",
+                )
+            )
+            combined_outputs.append(f"## {agent_name}\n{reply}")
+
+        return "\n\n".join(combined_outputs)
+
     def run_swarm(
         self,
         task: str,
         max_steps: int = 10,
         require_approval: bool = False,
+        safe_mode: bool = False,
+        show_reasoning: bool = False,
+        parallel: bool = False,
     ):
         from logger import ConversationLogger
 
@@ -138,53 +191,70 @@ Do NOT include markdown code blocks or any extra commentary—just raw JSON."""
                 f"  {i}. [cyan]{step['agent']}[/cyan]: {step['instructions']}"
             )
 
-        current_input = task
-        for i, step in enumerate(plan):
-            agent_name = step.get("agent")
-            instructions = step.get("instructions")
-
-            if agent_name not in self.orchestrator.agents:
-                try:
-                    agent_cfg = get_agent_config(agent_name, self.config)
-                    self.orchestrator.agents[agent_name] = Agent(
-                        agent_cfg, on_tool_call=make_tool_logger(console)
-                    )
-                except ValueError:
-                    console.print(
-                        f"[bold red]Agent '{agent_name}' not found in configuration. Skipping.[/bold red]"
-                    )
-                    continue
-
-            agent = self.orchestrator.agents[agent_name]
-            console.rule(
-                f"[bold green]Step {i+1}/{len(plan)}: Executing Agent {agent_name} ({agent.role})[/bold green]"
+        if parallel and not safe_mode and not require_approval and len(plan) > 1:
+            current_input = self._run_parallel_plan(
+                plan, task, logger, show_reasoning=show_reasoning
             )
+        else:
+            confirmer = make_safe_confirmer(console) if safe_mode else None
+            current_input = task
+            for i, step in enumerate(plan):
+                agent_name = step.get("agent")
+                instructions = step.get("instructions")
 
-            combined_prompt = (
-                f"Your specific task from the Director: {instructions}\n\n"
-                f"Context/Previous Output:\n{current_input}"
-            )
+                if agent_name not in self.orchestrator.agents:
+                    try:
+                        agent_cfg = get_agent_config(agent_name, self.config)
+                        self.orchestrator.agents[agent_name] = Agent(
+                            agent_cfg,
+                            on_tool_call=make_tool_logger(console),
+                            confirm_tool_call=confirmer,
+                        )
+                    except ValueError:
+                        console.print(
+                            f"[bold red]Agent '{agent_name}' not found in configuration. Skipping.[/bold red]"
+                        )
+                        continue
 
-            with console.status(
-                f"[bold yellow]{agent_name} is thinking and acting...[/bold yellow]",
-                spinner="dots",
-            ):
-                reply = agent.chat(combined_prompt)
-
-            logger.log_agent(agent_name, reply)
-            console.print(
-                Panel(Markdown(reply), title=f"{agent_name} Output", border_style="cyan")
-            )
-            current_input = reply
-
-            if require_approval and i < len(plan) - 1:
-                approval = Prompt.ask(
-                    "[bold red]Approve this step to continue? (y/n)[/bold red]",
-                    default="y",
+                agent = self.orchestrator.agents[agent_name]
+                console.rule(
+                    f"[bold green]Step {i+1}/{len(plan)}: Executing Agent {agent_name} ({agent.role})[/bold green]"
                 )
-                if approval.lower() != "y":
-                    console.print("[yellow]Swarm execution halted by user.[/yellow]")
-                    break
+
+                combined_prompt = (
+                    f"Your specific task from the Director: {instructions}\n\n"
+                    f"Context/Previous Output:\n{current_input}"
+                )
+
+                if safe_mode:
+                    reply = agent.chat(combined_prompt)
+                else:
+                    with console.status(
+                        f"[bold yellow]{agent_name} is thinking and acting...[/bold yellow]",
+                        spinner="dots",
+                    ):
+                        reply = agent.chat(combined_prompt)
+
+                logger.log_agent(agent_name, reply)
+                if show_reasoning:
+                    render_reasoning(console, agent_name, agent.last_reasoning)
+                console.print(
+                    Panel(
+                        Markdown(reply),
+                        title=f"{agent_name} Output",
+                        border_style="cyan",
+                    )
+                )
+                current_input = reply
+
+                if require_approval and i < len(plan) - 1:
+                    approval = Prompt.ask(
+                        "[bold red]Approve this step to continue? (y/n)[/bold red]",
+                        default="y",
+                    )
+                    if approval.lower() != "y":
+                        console.print("[yellow]Swarm execution halted by user.[/yellow]")
+                        break
 
         console.rule("[bold magenta]Swarm Execution Complete[/bold magenta]")
         console.print(f"[green]Log saved to: {logger.get_filepath()}[/green]\n")

@@ -8,6 +8,7 @@ import urllib.request
 from typing import List, Optional
 
 _SKIP_DIRS = {".git", "venv", ".venv", "node_modules", "__pycache__", ".pytest_cache"}
+MUTATING_TOOLS = {"write_file", "edit_file", "execute_python", "run_shell"}
 
 
 def read_file(filepath: str) -> str:

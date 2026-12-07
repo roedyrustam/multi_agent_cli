@@ -135,3 +135,47 @@ def test_agent_reasoning_effort_and_tool_truncation(tmp_path):
     _, kwargs = mock_comp.call_args
     assert kwargs["reasoning_effort"] == "high"
     assert "truncated to protect context window" in ag.messages[3]["content"]
+
+
+def test_agent_safe_mode_denial(tmp_path):
+    target = tmp_path / "blocked.txt"
+    cfg = {"name": "SafeAgent", "role": "Worker", "model": "gpt-4o-mini"}
+    ag = Agent(cfg, confirm_tool_call=lambda name, args: False)
+
+    tc = _make_tool_call("c1", "write_file", {"filepath": str(target), "content": "secret"})
+    resp1 = _make_response("", tool_calls=[tc], total_tokens=10)
+    resp2 = _make_response("Understood, skipped write.", tool_calls=None, total_tokens=10)
+
+    with patch("agent.litellm.completion", side_effect=[resp1, resp2]):
+        reply = ag.chat("Write blocked file")
+
+    assert reply == "Understood, skipped write."
+    assert not target.exists()
+    assert "denied by user in safe mode" in ag.messages[3]["content"]
+
+
+def test_swarm_director_parallel_execution():
+    cfg = {
+        "agents": [
+            {"name": "Researcher", "role": "Research", "model": "default", "description": "Finds facts", "skills": []},
+            {"name": "Writer", "role": "Write", "model": "default", "description": "Writes docs", "skills": []},
+        ],
+        "workflows": [],
+    }
+    director = SwarmDirector(cfg)
+
+    plan_json = json.dumps([
+        {"agent": "Researcher", "instructions": "Task A"},
+        {"agent": "Writer", "instructions": "Task B"},
+    ])
+    responses = [
+        _make_response(plan_json, total_tokens=15),
+        _make_response("Result A", total_tokens=20),
+        _make_response("Result B", total_tokens=25),
+    ]
+
+    with patch("agent.litellm.completion", side_effect=responses):
+        combined = director.run_swarm("Run both", parallel=True)
+
+    assert "Result A" in combined
+    assert "Result B" in combined
