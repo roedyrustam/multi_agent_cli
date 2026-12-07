@@ -1,95 +1,194 @@
 import json
+import os
+import re
 from rich.console import Console
+from rich.markdown import Markdown
+from rich.panel import Panel
+from rich.prompt import Prompt
 from agent import Agent
-from orchestrator import Orchestrator
+from config import get_agent_config
+from orchestrator import Orchestrator, make_tool_logger, print_token_table
 
 console = Console()
+
+
+def extract_json_plan(raw_text: str) -> list:
+    """Extract and validate a JSON array plan from an LLM response."""
+    text = raw_text.strip()
+
+    # Strip markdown fences if present
+    fence_match = re.search(r"```(?:json)?\s*([\s\S]*?)```", text, re.IGNORECASE)
+    if fence_match:
+        text = fence_match.group(1).strip()
+
+    # Fallback: locate outermost JSON array brackets
+    if not text.startswith("["):
+        start = text.find("[")
+        end = text.rfind("]")
+        if start != -1 and end != -1 and end > start:
+            text = text[start : end + 1]
+
+    plan = json.loads(text)
+    if not isinstance(plan, list):
+        raise ValueError("Plan JSON must be an array of step objects.")
+    for idx, step in enumerate(plan):
+        if not isinstance(step, dict) or "agent" not in step or "instructions" not in step:
+            raise ValueError(
+                f"Step {idx + 1} must be an object with 'agent' and 'instructions' keys."
+            )
+    return plan
+
 
 class SwarmDirector:
     def __init__(self, config: dict):
         self.config = config
         self.orchestrator = Orchestrator(config)
-        
-        import os
+
         director_cfg = {
             "name": "Swarm Director",
             "role": "Master AI Orchestrator",
             "model": os.getenv("DEFAULT_MODEL", "gemini/gemini-2.5-flash"),
-            "description": "You manage a swarm of specialized AI agents. You analyze complex tasks and break them down into steps for your swarm. You must return ONLY valid JSON."
+            "description": (
+                "You manage a swarm of specialized AI agents. You analyze complex tasks "
+                "and break them down into sequential steps for your swarm. "
+                "You must return ONLY valid JSON."
+            ),
         }
-        self.director_agent = Agent(director_cfg)
+        # Planner should output pure JSON without invoking tools directly
+        self.director_agent = Agent(director_cfg, enable_tools=False)
 
-    def run_swarm(self, task: str):
-        from logger import ConversationLogger
-        logger = ConversationLogger("swarm", "director")
-        logger.log_user(task)
-        
-        console.print("[bold magenta]Swarm Director is analyzing your task...[/bold magenta]")
-        
+    def _formulate_plan(self, task: str) -> list:
         agents_info = []
         for ag in self.config.get("agents", []):
-            agents_info.append(f"- Name: {ag.get('name')}, Role: {ag.get('role')}, Description: {ag.get('description')}")
-            
+            skills_str = ", ".join(ag.get("skills", [])) or "none"
+            agents_info.append(
+                f"- Name: {ag.get('name')}, Role: {ag.get('role')}, "
+                f"Skills: [{skills_str}], Description: {ag.get('description')}"
+            )
+
         agents_list_str = "\n".join(agents_info)
-        
-        prompt = f"""
-You are the Swarm Director. Break down this task into a sequential workflow using the available agents.
+
+        prompt = f"""You are the Swarm Director. Break down this task into a sequential workflow using ONLY the available agents below.
 Task: {task}
 
 Available Agents:
 {agents_list_str}
 
-Return a JSON array of objects, where each object has 'agent' (the exact name of the agent) and 'instructions' (the specific task for that agent).
-DO NOT return markdown code blocks, just raw JSON.
-        """
-        
-        with console.status("[bold yellow]Director is formulating a plan...[/bold yellow]", spinner="dots"):
+Return ONLY a valid JSON array of objects, where each object has:
+- "agent": exact name of one of the available agents
+- "instructions": clear, actionable instructions for that agent
+
+Do NOT include markdown code blocks or any extra commentary—just raw JSON."""
+
+        with console.status(
+            "[bold yellow]Director is formulating a plan...[/bold yellow]",
+            spinner="dots",
+        ):
             response = self.director_agent.chat(prompt)
-            
-        logger.log_agent("Swarm Director", response)
-        
+
         try:
-            clean_json = response.strip()
-            if clean_json.startswith("```json"):
-                clean_json = clean_json[7:-3]
-            elif clean_json.startswith("```"):
-                clean_json = clean_json[3:-3]
-                
-            plan = json.loads(clean_json)
-            
-            console.print("[bold green]Swarm Director Plan Created![/bold green]")
-            for step in plan:
-                console.print(f"- [cyan]{step['agent']}[/cyan]: {step['instructions']}")
-                
+            return extract_json_plan(response)
+        except Exception as first_err:
+            # One automatic repair attempt
+            repair_prompt = (
+                f"Your previous output was not valid JSON ({first_err}). "
+                "Return ONLY a valid JSON array of objects with 'agent' and 'instructions' keys."
+            )
+            with console.status(
+                "[bold yellow]Repairing Director plan JSON...[/bold yellow]",
+                spinner="dots",
+            ):
+                repaired = self.director_agent.chat(repair_prompt)
+            return extract_json_plan(repaired)
+
+    def run_swarm(
+        self,
+        task: str,
+        max_steps: int = 10,
+        require_approval: bool = False,
+    ):
+        from logger import ConversationLogger
+
+        logger = ConversationLogger("swarm", "director")
+        logger.log_user(task)
+
+        console.print(
+            "[bold magenta]Swarm Director is analyzing your task...[/bold magenta]"
+        )
+
+        try:
+            plan = self._formulate_plan(task)
         except Exception as e:
-            console.print(f"[bold red]Failed to parse Director's plan as JSON. Output was:[/bold red]\n{response}")
-            return
-            
+            console.print(
+                f"[bold red]Failed to parse Director's plan as JSON:[/bold red] {e}"
+            )
+            return None
+
+        if len(plan) > max_steps:
+            console.print(
+                f"[yellow]Plan has {len(plan)} steps; truncating to max_steps={max_steps}.[/yellow]"
+            )
+            plan = plan[:max_steps]
+
+        logger.log_agent("Swarm Director", json.dumps(plan, indent=2))
+
+        console.print("[bold green]Swarm Director Plan Created![/bold green]")
+        for i, step in enumerate(plan, 1):
+            console.print(
+                f"  {i}. [cyan]{step['agent']}[/cyan]: {step['instructions']}"
+            )
+
         current_input = task
         for i, step in enumerate(plan):
             agent_name = step.get("agent")
             instructions = step.get("instructions")
-            
+
             if agent_name not in self.orchestrator.agents:
                 try:
-                    from config import get_agent_config
                     agent_cfg = get_agent_config(agent_name, self.config)
-                    self.orchestrator.agents[agent_name] = Agent(agent_cfg)
+                    self.orchestrator.agents[agent_name] = Agent(
+                        agent_cfg, on_tool_call=make_tool_logger(console)
+                    )
                 except ValueError:
-                    console.print(f"[bold red]Agent '{agent_name}' not found in configuration. Skipping.[/bold red]")
+                    console.print(
+                        f"[bold red]Agent '{agent_name}' not found in configuration. Skipping.[/bold red]"
+                    )
                     continue
-                    
+
             agent = self.orchestrator.agents[agent_name]
-            console.rule(f"[bold green]Step {i+1}: Executing Agent {agent_name} ({agent.role})[/bold green]")
-            
-            combined_prompt = f"Your specific task from the Director: {instructions}\n\nContext/Previous Output:\n{current_input}"
-            
-            with console.status(f"[bold yellow]{agent_name} is thinking and acting...[/bold yellow]", spinner="dots"):
+            console.rule(
+                f"[bold green]Step {i+1}/{len(plan)}: Executing Agent {agent_name} ({agent.role})[/bold green]"
+            )
+
+            combined_prompt = (
+                f"Your specific task from the Director: {instructions}\n\n"
+                f"Context/Previous Output:\n{current_input}"
+            )
+
+            with console.status(
+                f"[bold yellow]{agent_name} is thinking and acting...[/bold yellow]",
+                spinner="dots",
+            ):
                 reply = agent.chat(combined_prompt)
-                
+
             logger.log_agent(agent_name, reply)
-            console.print(f"\n[cyan]{agent_name} Output:[/cyan]\n{reply}\n")
+            console.print(
+                Panel(Markdown(reply), title=f"{agent_name} Output", border_style="cyan")
+            )
             current_input = reply
-            
+
+            if require_approval and i < len(plan) - 1:
+                approval = Prompt.ask(
+                    "[bold red]Approve this step to continue? (y/n)[/bold red]",
+                    default="y",
+                )
+                if approval.lower() != "y":
+                    console.print("[yellow]Swarm execution halted by user.[/yellow]")
+                    break
+
         console.rule("[bold magenta]Swarm Execution Complete[/bold magenta]")
-        console.print(f"[green]Log saved to: {logger.get_filepath()}[/green]")
+        console.print(f"[green]Log saved to: {logger.get_filepath()}[/green]\n")
+
+        tracked = {"Swarm Director": self.director_agent, **self.orchestrator.agents}
+        print_token_table(console, tracked)
+        return current_input

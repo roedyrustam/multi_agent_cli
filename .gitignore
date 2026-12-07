@@ -17,6 +17,16 @@ dist/
 build/
 *.egg-info/
 
+# Testing & caches
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Local runtime & agent artifacts
+outputs/
+.agents/
+.temp_script.py
+
 # IDEs and Editors
 .vscode/
 .idea/
@@ -26,5 +36,3 @@ build/
 # OS generated files
 .DS_Store
 Thumbs.db
-outputs/
-outputs/

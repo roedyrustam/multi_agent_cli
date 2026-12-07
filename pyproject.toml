@@ -1,0 +1,61 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "multi-agent-cli"
+version = "1.0.0"
+description = "Lightweight Python CLI for AI multi-agent orchestration and autonomous swarm workflows powered by LiteLLM, Typer, and Rich."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Roedy Rustam" }]
+keywords = [
+    "ai-agents",
+    "multi-agent",
+    "cli",
+    "litellm",
+    "typer",
+    "rich",
+    "swarm",
+    "llm-orchestration",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+    "typer>=0.12.3",
+    "rich>=13.7.1",
+    "litellm>=1.40.15",
+    "pyyaml>=6.0.1",
+    "python-dotenv>=1.0.1",
+    "duckduckgo-search>=5.3.0",
+    "python-frontmatter>=1.1.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/roedyrustam/multi_agent_cli"
+Repository = "https://github.com/roedyrustam/multi_agent_cli"
+Issues = "https://github.com/roedyrustam/multi_agent_cli/issues"
+
+[project.scripts]
+macli = "cli:app"
+swarmcli = "cli:app"
+
+[tool.setuptools]
+py-modules = ["cli", "agent", "orchestrator", "logger", "config", "skills_parser", "director"]
+packages = ["tools"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
