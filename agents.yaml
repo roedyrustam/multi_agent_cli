@@ -15,14 +15,15 @@ agents:
 
   - name: "Coder"
     role: "Senior Software Engineer"
-    model: "xai/grok-beta" # Example for Grok
+    model: "xai/grok-3" # Example for Grok 3 (or use "default")
     description: "Writes robust code."
     skills:
       - "typescript-expert"
 
   - name: "Reviewer"
     role: "Code Reviewer"
-    model: "deepseek/deepseek-chat" # Example for DeepSeek
+    model: "deepseek/deepseek-reasoner" # Example for DeepSeek Reasoner
+    reasoning_effort: "medium"
     description: "Reviews code for bugs and security."
     skills:
       - "security-expert"
